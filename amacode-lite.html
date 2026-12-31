@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>せどりチェッカー Lite (アマコード風)</title>
+<style>
+  :root{--bg:#111418;--card:#1b2026;--line:#2b333c;--tx:#e8ecf0;--sub:#8b96a1;--acc:#4fc38a;--warn:#e06c5f;}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--tx);font-family:"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif;padding:20px;max-width:1100px;margin:0 auto}
+  h1{font-size:20px;margin-bottom:4px}
+  .sub{color:var(--sub);font-size:12px;margin-bottom:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+  label{display:block;font-size:12px;color:var(--sub);margin:8px 0 4px}
+  input,select{width:100%;padding:9px 10px;border-radius:7px;border:1px solid var(--line);background:#141920;color:var(--tx);font-size:15px}
+  input:focus{outline:1px solid var(--acc)}
+  button{cursor:pointer;border:none;border-radius:7px;padding:10px 14px;font-size:14px;background:#242c35;color:var(--tx)}
+  button:hover{background:#2e3742}
+  .primary{background:var(--acc);color:#08210f;font-weight:700}
+  .primary:hover{background:#5fd69a}
+  .grid{display:grid;gap:12px}
+  .g2{grid-template-columns:1fr 1fr}
+  .g3{grid-template-columns:1fr 1fr 1fr}
+  @media(max-width:700px){.g2,.g3{grid-template-columns:1fr}}
+  .links{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .links a{text-decoration:none;background:#242c35;color:var(--tx);padding:8px 12px;border-radius:7px;font-size:13px;border:1px solid var(--line)}
+  .links a:hover{background:#31404f}
+  .links a small{display:block;color:var(--sub);font-size:10px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right}
+  th:first-child,td:first-child{text-align:left}
+  th{color:var(--sub);font-weight:400;font-size:11px}
+  .ok{color:var(--acc);font-weight:700}
+  .ng{color:var(--warn);font-weight:700}
+  .badge{display:inline-block;font-size:10px;padding:2px 7px;border-radius:10px;background:#242c35;color:var(--sub);margin-left:6px}
+  .big{font-size:22px;font-weight:700}
+  #history td{cursor:pointer}
+  #histActions{margin-top:10px;display:flex;gap:8px}
+</style>
+</head>
+<body>
+<h1>せどりチェッカー Lite</h1>
+<div class="sub">JAN/ISBN/商品名 → 各市場の調査リンク一発生成 + 利益計算。価格・相場は各リンク先で本人が目視確認（スクレイプ無し・High信頼度路線）。データはブラウザ内(localStorage)のみに保存。</div>
+
+<div class="card">
+  <div class="grid g2">
+    <div>
+      <label>商品名（必須）</label>
+      <input id="name" placeholder="例: HGUC ガンダム">
+    </div>
+    <div>
+      <label>JAN / ISBNコード（任意）</label>
+      <input id="jan" placeholder="例: 4902330XXXXXX" inputmode="numeric">
+    </div>
+  </div>
+  <div style="margin-top:12px"><button class="primary" onclick="buildLinks()">調査リンク生成</button></div>
+  <div class="links" id="links"></div>
+</div>
+
+<div class="card">
+  <label>仕入価格（円）</label>
+  <input id="cost" type="number" inputmode="numeric" placeholder="例: 1000">
+  <div class="grid g3" style="margin-top:4px">
+    <div>
+      <label>想定売却額（円）</label>
+      <input id="price" type="number" inputmode="numeric" placeholder="例: 3000">
+    </div>
+    <div>
+      <label>販売先</label>
+      <select id="channel">
+        <option value="amazon">Amazon（自己配送）</option>
+        <option value="fba">Amazon FBA</option>
+        <option value="mercari">メルカリ</option>
+        <option value="yahoo">ヤフオク</option>
+        <option value="rakuten">楽天フリマ</option>
+      </select>
+    </div>
+    <div>
+      <label>送料・その他経費（円）</label>
+      <input id="extra" type="number" inputmode="numeric" placeholder="例: 300" value="0">
+    </div>
+  </div>
+  <div style="margin-top:12px"><button class="primary" onclick="calc()">利益計算</button></div>
+  <table id="calcTable" style="display:none;margin-top:12px"></table>
+  <div style="margin-top:10px"><button onclick="saveItem()">この条件を履歴に保存</button></div>
+</div>
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <b>履歴</b>
+    <div id="histActions">
+      <button onclick="exportCSV()">CSV書き出し</button>
+      <button onclick="clearHist()" style="color:var(--warn)">全消去</button>
+    </div>
+  </div>
+  <table id="history"></table>
+</div>
+
+<script>
+const CAT = {amazon:15, fba:15, mercari:10, yahoo:8.88, rakuten:10}; // 販売手数料率%
+const SHIP = {amazon:260, fba:350, mercari:0, yahoo:0, rakuten:0};   // 概算発送/代行手数料(円、目安)
+const $ = id => document.getElementById(id);
+
+function esc(s){return encodeURIComponent(s||'').replace(/%20/g,'+');}
+
+function buildLinks(){
+  const name = $('name').value.trim(), jan = $('jan').value.replace(/\D/g,'');
+  if(!name && !jan){alert('商品名かJAN/ISBNを入れてください');return;}
+  const q = name || jan;
+  const isbn = (jan.length===13 && jan.startsWith('97')) || jan.length===10;
+  const amz = isbn ? 'https://www.amazon.co.jp/s?k='+esc(jan) : 'https://www.amazon.co.jp/s?k='+esc(q);
+  const L = [
+    ['Amazon 検索', amz],
+    ['Amazonランキング', 'https://www.amazon.co.jp/gp/bestsellers'],
+    ['メルカリ', 'https://www.mercari.com/jp/search/?keyword='+esc(q)],
+    ['ヤフオク', 'https://auctions.yahoo.co.jp/search/search?p='+esc(q)],
+    ['楽天市場', 'https://search.rakuten.co.jp/search/mall/'+esc(q)],
+    ['ラクマ(楽天フリマ)', 'https://fril.jp/search/'+esc(q)],
+    ['ブックオフ買取', 'https://www.bookoffonline.co.jp/olb/olbsearch/usedtsearch?dtm=1&kywd='+esc(q)],
+    ['ゲオ買取', 'https://geo-online.co.jp/search/?q='+esc(q)],
+    ['駿河屋', 'https://www.suruga-ya.jp/search?category=&searchWord='+esc(q)],
+    ['もったいない本舗', 'https://www.mottainaihonpo.com/search?keyword='+esc(q)],
+    ['Google画像', 'https://www.google.com/search?tbm=isch&q='+esc(q)]
+  ];
+  $('links').innerHTML = L.map(([t,u])=>`<a href="${u}" target="_blank" rel="noopener">${t} ↗</a>`).join('');
+  if(jan) localStorage.setItem('lastJan', jan);
+}
+
+function calc(){
+  const cost=+$('cost').value||0, price=+$('price').value||0, extra=+$('extra').value||0;
+  const ch=$('channel').value;
+  if(!price){alert('想定売却額を入れてください');return;}
+  const feeRate=CAT[ch], fee=Math.floor(price*feeRate/100);
+  let ship=SHIP[ch];
+  let other=fee+extra;
+  if(ch==='amazon'||ch==='fba'){ // Amazonは配送手数料の代わりに概算
+    other += ship; ship=0;
+  } else if(ch==='mercari'){ // メルカリは送料込み想定 → extraで入力させる
+    ship=0;
+  } else { ship=0; }
+  const profit = price - cost - other;
+  const roi = cost? (profit/cost*100):0;
+  const margin = price? (profit/price*100):0;
+  const verdict = profit>0 && margin>=15 ? ['ok','仕入れ判定: ◎ あり'] : profit>0 ? ['ok','仕入れ判定: △ 利益は薄い'] : ['ng','仕入れ判定: × 赤字'];
+  $('calcTable').style.display='';
+  $('calcTable').innerHTML = `
+    <tr><th>項目</th><th>金額</th></tr>
+    <tr><td>売却額</td><td>¥${price.toLocaleString()}</td></tr>
+    <tr><td>販売手数料(${feeRate}%)</td><td>-¥${fee.toLocaleString()}</td></tr>
+    ${ch==='amazon'||ch==='fba' ? `<tr><td>配送代行/送料(概算)</td><td>-¥${SHIP[ch].toLocaleString()}</td></tr>`:''}
+    <tr><td>その他経費</td><td>-¥${extra.toLocaleString()}</td></tr>
+    <tr><td>仕入額</td><td>-¥${cost.toLocaleString()}</td></tr>
+    <tr><td>純利益</td><td class="${profit>0?'ok':'ng'}">¥${profit.toLocaleString()}</td></tr>
+    <tr><td>利益率 / ROI</td><td>${margin.toFixed(1)}% / ${roi.toFixed(1)}%</td></tr>
+    <tr><td colspan="2" style="text-align:left"><span class="${verdict[0]}">${verdict[1]}</span><span class="badge">手数料・配送料は概算。実際は各プラットフォームの料金表で要確認</span></td></tr>`;
+  localStorage.setItem('lastCalc', JSON.stringify({name:$('name').value,jan:$('jan').value,cost,price,extra,channel:ch,profit,margin}));
+}
+
+function saveItem(){
+  const c=JSON.parse(localStorage.getItem('lastCalc')||'null');
+  if(!c||!c.price){alert('先に「利益計算」を実行してください');return;}
+  const h=JSON.parse(localStorage.getItem('sedoriHist')||'[]');
+  h.unshift({...c,ts:new Date().toISOString().slice(0,16).replace('T',' ')});
+  localStorage.setItem('sedoriHist',JSON.stringify(h.slice(0,500)));
+  renderHist();
+}
+function renderHist(){
+  const h=JSON.parse(localStorage.getItem('sedoriHist')||'[]');
+  $('history').innerHTML = h.length? '<tr><th>日時</th><th>商品</th><th>仕入</th><th>売却</th><th>利益</th><th>率</th><th>先</th></tr>'+
+    h.map((r,i)=>`<tr onclick="loadRow(${i})" title="クリックで再読込"><td>${r.ts}</td><td>${(r.name||'(名称未入力)').slice(0,24)}</td><td>¥${(+r.cost).toLocaleString()}</td><td>¥${(+r.price).toLocaleString()}</td><td class="${r.profit>0?'ok':'ng'}">¥${(+r.profit).toLocaleString()}</td><td>${(+r.margin).toFixed(0)}%</td><td>${r.channel}</td></tr>`).join('')
+    : '<tr><td style="text-align:center;color:var(--sub)">保存データなし</td></tr>';
+}
+function loadRow(i){
+  const r=JSON.parse(localStorage.getItem('sedoriHist'))[i];
+  $('name').value=r.name||''; $('jan').value=r.jan||''; $('cost').value=r.cost; $('price').value=r.price; $('extra').value=r.extra; $('channel').value=r.channel;
+  buildLinks(); calc();
+}
+function exportCSV(){
+  const h=JSON.parse(localStorage.getItem('sedoriHist')||'[]');
+  if(!h.length){alert('履歴が空です');return;}
+  const csv='日時,商品,JAN,仕入額,売却額,経費,販売先,利益,利益率\n'+h.map(r=>[r.ts,r.name,r.jan,r.cost,r.price,r.extra,r.channel,r.profit,(+r.margin).toFixed(1)].map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));
+  a.download='sedori_hist_'+new Date().toISOString().slice(0,10)+'.csv'; a.click();
+}
+function clearHist(){ if(confirm('履歴を全削除しますか？')){localStorage.removeItem('sedoriHist');renderHist();} }
+
+$('jan').addEventListener('input',e=>e.target.value=e.target.value.replace(/\D/g,''));
+renderHist();
+</script>
+</body>
+</html>
